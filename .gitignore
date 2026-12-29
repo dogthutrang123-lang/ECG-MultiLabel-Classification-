@@ -1,4 +1,4 @@
-﻿# Python environments
+# Python environments
 .venv/
 venv/
 env/
@@ -43,18 +43,24 @@ Thumbs.db
 *_source.txt
 app_recovery.txt
 
-# Model files and generated prediction arrays
+# Generated model files outside selected experiment artifacts
 *.pt
 *.pth
 *.pkl
 *.joblib
 *.npz
 
-# Generated experiment artifacts and reports
-artifacts/
-reports/
+# Allow selected research artifacts and reports
+!artifacts/
+!artifacts/**
+!reports/
+!reports/**
 
 # Temporary inspection scripts
 debug_*.py
 inspect_*.py
 check_indentation.py
+# Nested repository - keep separate
+/ECG-MultiLabel-Classification-/
+# Local README backup
+/README_legacy.md
