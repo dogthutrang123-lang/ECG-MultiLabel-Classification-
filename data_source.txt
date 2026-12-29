@@ -1,0 +1,297 @@
+
+import ast
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import wfdb
+import plotly.graph_objects as go
+import streamlit as st
+
+PROJECT_DIR = Path(__file__).resolve().parent
+
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
+
+from src.data import (
+    load_metadata,
+    build_table,
+    split_table,
+    read_ecg,
+    DIAGNOSTIC_LABELS,
+    RHYTHM_LABELS,
+)
+
+from src.signal import filter_ecg
+
+from src.models import (
+    train_cnn,
+    train_rf,
+    FEATURE_VERSION_V1,
+    FEATURE_VERSION_V2,
+)
+
+from src.predict import load_model, predict
+# ============================================================
+# 1. CẤU HÌNH 5 NHÃN CHẨN ĐOÁN
+# ============================================================
+
+TARGET_LABELS = ["NORM", "MI", "STTC", "CD", "HYP"]
+
+
+# ============================================================
+# 2. ĐỌC METADATA PTB-XL
+# ============================================================
+
+def load_metadata(root):
+    root = Path(root)
+
+    db_path = root / "ptbxl_database.csv"
+    scp_path = root / "scp_statements.csv"
+
+    if not db_path.exists():
+        raise FileNotFoundError(f"Không tìm thấy: {db_path}")
+
+    if not scp_path.exists():
+        raise FileNotFoundError(f"Không tìm thấy: {scp_path}")
+
+    db = pd.read_csv(
+        db_path,
+        index_col="ecg_id"
+    )
+
+    scp = pd.read_csv(
+        scp_path,
+        index_col=0
+    )
+
+    required_columns = {
+        "diagnostic",
+        "diagnostic_class"
+    }
+
+    missing = required_columns - set(scp.columns)
+
+    if missing:
+        raise ValueError(
+            f"scp_statements.csv thiếu các cột: {missing}"
+        )
+
+    if "scp_codes" not in db.columns:
+        raise ValueError(
+            "ptbxl_database.csv thiếu cột scp_codes"
+        )
+
+    if "strat_fold" not in db.columns:
+        raise ValueError(
+            "ptbxl_database.csv thiếu cột strat_fold"
+        )
+
+    if "patient_id" not in db.columns:
+        raise ValueError(
+            "ptbxl_database.csv thiếu cột patient_id"
+        )
+
+    return db, scp
+
+
+# ============================================================
+# 3. PHÂN TÍCH SCP_CODES
+# ============================================================
+
+def parse_codes(value):
+
+    if isinstance(value, dict):
+        return value
+
+    if pd.isna(value):
+        return {}
+
+    try:
+        result = ast.literal_eval(value)
+
+        if isinstance(result, dict):
+            return result
+
+        return {}
+
+    except (ValueError, SyntaxError, TypeError):
+        return {}
+
+
+# ============================================================
+# 4. XÂY DỰNG BẢNG NHÃN ĐA NHÃN
+# ============================================================
+
+def build_table(db, scp):
+
+    labels = TARGET_LABELS.copy()
+
+    # Chỉ lấy các mã SCP thuộc nhóm chẩn đoán
+    diagnostic = (
+        pd.to_numeric(
+            scp["diagnostic"],
+            errors="coerce"
+        ).fillna(0) == 1
+    )
+
+    # Ánh xạ mã SCP -> diagnostic_class
+    code_to_class = (
+        scp.loc[diagnostic, "diagnostic_class"]
+        .dropna()
+        .astype(str)
+        .to_dict()
+    )
+
+    rows = []
+
+    for ecg_id, row in db.iterrows():
+
+        # Các mã SCP xuất hiện trong ECG
+        present = set(
+            map(
+                str,
+                parse_codes(row.get("scp_codes", {}))
+            )
+        )
+
+        # Xác định 5 nhóm chẩn đoán
+        record_labels = [
+            label
+            for label in labels
+            if any(
+                code_to_class.get(code) == label
+                for code in present
+            )
+        ]
+
+        # Lưu thông tin ECG
+        record = row.to_dict()
+
+        record["ecg_id"] = ecg_id
+        record["_labels"] = record_labels
+
+        rows.append(record)
+
+    out = pd.DataFrame(rows)
+
+    # Chỉ giữ ECG có ít nhất một nhãn mục tiêu
+    out = (
+        out[out["_labels"].map(bool)]
+        .reset_index(drop=True)
+    )
+
+    out.attrs["labels"] = labels
+
+    return out
+
+
+# ============================================================
+# 5. CHIA TRAIN / VALIDATION / TEST
+# ============================================================
+
+def split_table(df):
+
+    folds = pd.to_numeric(
+        df["strat_fold"],
+        errors="coerce"
+    )
+
+    if folds.isna().any():
+        raise ValueError(
+            "Có bản ghi thiếu strat_fold hoặc strat_fold không hợp lệ"
+        )
+
+    splits = {
+        "train": df[folds.between(1, 8)].copy(),
+        "val": df[folds == 9].copy(),
+        "test": df[folds == 10].copy()
+    }
+
+    if any(len(part) == 0 for part in splits.values()):
+        raise ValueError(
+            "Fold train/validation/test bị rỗng"
+        )
+
+    # Kiểm tra rò rỉ bệnh nhân giữa các tập
+    patient_ids = [
+        set(part["patient_id"].dropna())
+        for part in splits.values()
+    ]
+
+    for i in range(len(patient_ids)):
+        for j in range(i + 1, len(patient_ids)):
+
+            overlap = patient_ids[i] & patient_ids[j]
+
+            if overlap:
+                raise ValueError(
+                    f"Patient leakage giữa các tập: {len(overlap)} bệnh nhân"
+                )
+
+    return splits
+
+
+# ============================================================
+# 6. CHUYỂN NHÃN THÀNH MA TRẬN TARGET
+# ============================================================
+
+def targets(df, labels):
+
+    return np.asarray(
+        [
+            [
+                int(label in record_labels)
+                for label in labels
+            ]
+            for record_labels in df["_labels"]
+        ],
+        dtype=np.float32
+    )
+
+
+# ============================================================
+# 7. ĐỌC TÍN HIỆU ECG TỪ WFDB
+# ============================================================
+
+def read_ecg(row, root, fs=100):
+
+    root = Path(root)
+
+    if fs == 100:
+        column = "filename_lr"
+
+    elif fs == 500:
+        column = "filename_hr"
+
+    else:
+        raise ValueError(
+            "Chỉ hỗ trợ tần số lấy mẫu 100 Hz hoặc 500 Hz"
+        )
+
+    relative_path = row.get(column)
+
+    if not isinstance(relative_path, str) or not relative_path.strip():
+        raise ValueError(
+            f"Không có đường dẫn WFDB trong cột {column}"
+        )
+
+    record_path = root / relative_path
+
+    x, fields = wfdb.rdsamp(str(record_path))
+
+    actual_fs = int(fields["fs"])
+
+    if actual_fs != fs:
+        raise ValueError(
+            f"Tần số lấy mẫu không khớp: yêu cầu {fs}, thực tế {actual_fs}"
+        )
+
+    if x.ndim != 2 or x.shape[1] != 12:
+        raise ValueError(
+            f"ECG phải có 12 chuyển đạo, nhận được shape {x.shape}"
+        )
+
+    return x.astype(np.float32), fs

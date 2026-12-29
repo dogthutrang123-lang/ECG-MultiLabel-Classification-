@@ -1,0 +1,60 @@
+﻿# Python environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo/
+
+# IDE
+.vscode/
+.idea/
+
+# ECG original data and generated datasets
+data/
+datasets/
+PTB-XL/
+records100/
+records500/
+ecg_cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Backup and old source files
+*.bak
+*.backup
+*backup*
+*old*
+*truoc_nang_cap*
+*truoc nang cap*
+*before*
+*_source.txt
+app_recovery.txt
+
+# Model files and generated prediction arrays
+*.pt
+*.pth
+*.pkl
+*.joblib
+*.npz
+
+# Generated experiment artifacts and reports
+artifacts/
+reports/
+
+# Temporary inspection scripts
+debug_*.py
+inspect_*.py
+check_indentation.py
