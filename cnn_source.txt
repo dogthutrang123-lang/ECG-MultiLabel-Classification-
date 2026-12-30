@@ -1,0 +1,878 @@
+ 773: class Net(nn.Module):
+ 774:     """Baseline 1D CNN for 12-lead multi-label ECG classification."""
+ 775: 
+ 776:     def __init__(self, n_labels: int):
+ 777:         super().__init__()
+ 778:         if n_labels < 1:
+ 779:             raise ValueError("CNN requires at least one output label")
+ 780:         self.body = nn.Sequential(
+ 781:             nn.Conv1d(12, 32, kernel_size=7, padding=3),
+ 782:             nn.BatchNorm1d(32),
+ 783:             nn.ReLU(),
+ 784:             nn.MaxPool1d(2),
+ 785:             nn.Conv1d(32, 64, kernel_size=5, padding=2),
+ 786:             nn.BatchNorm1d(64),
+ 787:             nn.ReLU(),
+ 788:             nn.MaxPool1d(2),
+ 789:             nn.Conv1d(64, 128, kernel_size=5, padding=2),
+ 790:             nn.BatchNorm1d(128),
+ 791:             nn.ReLU(),
+ 792:             nn.AdaptiveAvgPool1d(1),
+ 793:             nn.Flatten(),
+ 794:             nn.Dropout(0.3),
+ 795:             nn.Linear(128, n_labels),
+ 796:         )
+ 797: 
+ 798:     def forward(self, x):
+ 799:         if x.ndim != 3 or x.shape[1] != 12:
+ 800:             raise ValueError(
+ 801:                 f"CNN input must have shape (batch, 12, samples), got {tuple(x.shape)}"
+ 802:             )
+ 803:         return self.body(x)
+ 804: 
+ 805: 
+ 806: def stats(frame, root, fs, filter_config=None):
+ 807:     """Calculate per-lead mean and standard deviation from training data."""
+ 808: 
+ 809:     if frame is None or frame.empty:
+ 810:         raise ValueError("Training dataframe is empty.")
+ 811: 
+ 812:     total = np.zeros(12, dtype=np.float64)
+ 813:     total_sq = np.zeros(12, dtype=np.float64)
+ 814:     count = 0
+ 815: 
+ 816:     for _, row in frame.iterrows():
+ 817:         x = _load_or_create_cached_ecg(row, root, fs, filter_config)
+ 818: 
+ 819:         x = np.asarray(x, dtype=np.float64)
+ 820: 
+ 821:         if x.ndim != 2 or x.shape[1] != 12:
+ 822:             raise ValueError(f"ECG phải có shape (samples, 12), nhận được {x.shape}.")
+ 823: 
+ 824:         if x.shape[0] == 0 or not np.isfinite(x).all():
+ 825:             raise ValueError("ECG chứa dữ liệu rỗng, NaN hoặc Inf.")
+ 826: 
+ 827:         total += np.sum(x, axis=0)
+ 828:         total_sq += np.sum(x**2, axis=0)
+ 829:         count += x.shape[0]
+ 830: 
+ 831:     if count == 0:
+ 832:         raise ValueError("Không có mẫu ECG để tính Mean và Std.")
+ 833: 
+ 834:     mean = total / count
+ 835: 
+ 836:     variance = total_sq / count - mean**2
+ 837:     variance = np.maximum(variance, 1e-8)
+ 838: 
+ 839:     std = np.sqrt(variance)
+ 840: 
+ 841:     if not np.isfinite(mean).all() or not np.isfinite(std).all():
+ 842:         raise ValueError("Mean hoặc Std chứa NaN hoặc Inf.")
+ 843: 
+ 844:     if np.any(std <= 0):
+ 845:         raise ValueError("Standard deviation phải lớn hơn 0.")
+ 846: 
+ 847:     return (mean.astype(np.float32), std.astype(np.float32))
+ 848: 
+ 849: 
+ 850: class DS(Dataset):
+ 851:     def __init__(self, df, root, labels, fs, st, filter_config=None):
+ 852:         self.df = df.reset_index(drop=True)
+ 853:         self.root = root
+ 854:         self.labels = list(labels)
+ 855:         self.fs = int(fs)
+ 856:         self.mean = np.asarray(st[0], dtype=np.float32)
+ 857:         self.std = np.asarray(st[1], dtype=np.float32)
+ 858:         self.filter_config = filter_config or FILTER_CONFIG
+ 859: 
+ 860:         if self.df.empty:
+ 861:             raise ValueError("ECG Dataset is empty")
+ 862: 
+ 863:         if self.mean.shape != (12,) or self.std.shape != (12,):
+ 864:             raise ValueError("Normalization mean/std must each contain 12 values")
+ 865: 
+ 866:         if (
+ 867:             not np.isfinite(self.mean).all()
+ 868:             or not np.isfinite(self.std).all()
+ 869:             or np.any(self.std <= 0)
+ 870:         ):
+ 871:             raise ValueError("Normalization statistics must be finite and std positive")
+ 872: 
+ 873:         self.y = _target_matrix(self.df, self.labels)
+ 874: 
+ 875:         if self.y.shape != (len(self.df), len(self.labels)):
+ 876:             raise ValueError("Target matrix has invalid shape")
+ 877: 
+ 878:     def __len__(self):
+ 879:         return len(self.df)
+ 880:     
+ 881:     def __getitem__(self, index):
+ 882:         row = self.df.iloc[index]
+ 883: 
+ 884:         # 1. Load filtered ECG
+ 885:         x = _load_or_create_cached_ecg(
+ 886:             row,
+ 887:             self.root,
+ 888:             self.fs,
+ 889:             self.filter_config
+ 890:         )
+ 891: 
+ 892:         # 2. Normalize using training statistics
+ 893:         x = np.asarray(x, dtype=np.float32)
+ 894:         x = (x - self.mean) / self.std
+ 895: 
+ 896:         # 3. Validate normalized ECG
+ 897:         if not np.isfinite(x).all():
+ 898:             raise ValueError(
+ 899:                 f"Normalized ECG contains NaN or Inf at index {index}."
+ 900:             )
+ 901: 
+ 902:         # 4. Convert shape (samples, 12) to (12, samples)
+ 903:         x = np.ascontiguousarray(x.T, dtype=np.float32)
+ 904:         x = torch.from_numpy(x)
+ 905: 
+ 906:         # 5. Convert multi-label target to tensor
+ 907:         y = torch.from_numpy(
+ 908:             self.y[index].astype(np.float32)
+ 909:         )
+ 910: 
+ 911:         return x, y
+ 912: 
+ 913: 
+ 914: 
+ 915: def __getitem__(self, index):
+ 916:     if not isinstance(index, (int, np.integer)):
+ 917:         raise TypeError("Dataset index must be an integer.")
+ 918: 
+ 919:     if index < 0 or index >= len(self.df):
+ 920:         raise IndexError("Dataset index out of range.")
+ 921: 
+ 922:     row = self.df.iloc[index]
+ 923: 
+ 924:     # Load filtered ECG from disk cache
+ 925:     x = _load_or_create_cached_ecg(row, self.root, self.fs, self.filter_config)
+ 926: 
+ 927:     x = np.asarray(x, dtype=np.float32)
+ 928: 
+ 929:     # Validate ECG before normalization
+ 930:     if x.ndim != 2 or x.shape[1] != 12:
+ 931:         raise ValueError(f"Invalid ECG shape at index {index}: {x.shape}")
+ 932: 
+ 933:     if not np.isfinite(x).all():
+ 934:         raise ValueError(f"ECG contains NaN or Inf at index {index}.")
+ 935: 
+ 936:     # Normalize using training-set statistics onlypython -m py_compile src/models.py
+ 937:     x = (x - self.mean) / self.std
+ 938: 
+ 939:     if not np.isfinite(x).all():
+ 940:         raise ValueError(f"Normalized ECG contains NaN or Inf at index {index}.")
+ 941: 
+ 942:     # Convert to CNN shape: (12, samples)
+ 943:     x = np.ascontiguousarray(x.T, dtype=np.float32)
+ 944: 
+ 945:     y = self.y[index].copy()
+ 946: 
+ 947:     return (torch.from_numpy(x), torch.from_numpy(y))
+ 948: 
+ 949: 
+ 950: def predict_net(model, dl, device):
+ 951:     model.eval()
+ 952:     probabilities, targets_list = [], []
+ 953:     with torch.no_grad():
+ 954:         for x, y in dl:
+ 955:             logits = model(x.to(device))
+ 956:             probs = torch.sigmoid(logits)
+ 957:             probabilities.append(probs.cpu().numpy())
+ 958:             targets_list.append(y.cpu().numpy())
+ 959:     if not probabilities:
+ 960:         raise ValueError("Prediction DataLoader is empty")
+ 961:     y_true = np.vstack(targets_list)
+ 962:     y_prob = np.vstack(probabilities)
+ 963:     if y_true.shape != y_prob.shape or not np.isfinite(y_prob).all():
+ 964:         raise ValueError("Invalid prediction arrays")
+ 965:     if np.any((y_prob < 0) | (y_prob > 1)):
+ 966:         raise ValueError("Predicted probabilities must be in [0, 1]")
+ 967:     return y_true, y_prob
+ 968: 
+ 969: 
+ 970: def _make_pos_weight(y_train: np.ndarray, labels: list[str]) -> torch.Tensor:
+ 971:     positives = y_train.sum(axis=0).astype(np.float64)
+ 972:     negatives = len(y_train) - positives
+ 973:     weights = np.ones(len(labels), dtype=np.float32)
+ 974:     for j, label in enumerate(labels):
+ 975:         if positives[j] == 0:
+ 976:             warnings.warn(
+ 977:                 f"Label {label} has no positive examples in training; CNN cannot learn this label.",
+ 978:                 RuntimeWarning,
+ 979:             )
+ 980:             weights[j] = 1.0
+ 981:         else:
+ 982:             raw = negatives[j] / positives[j]
+ 983:             weights[j] = float(np.clip(raw, POS_WEIGHT_MIN, POS_WEIGHT_MAX))
+ 984:     return torch.tensor(weights, dtype=torch.float32)
+ 985: 
+ 986: 
+ 987: def validate_inputs(y_true, y_score):
+ 988:     """
+ 989:     Validate ground-truth labels and predicted probabilities
+ 990:     before saving evaluation results.
+ 991:     """
+ 992:     y_true = np.asarray(y_true, dtype=np.float32)
+ 993:     y_score = np.asarray(y_score, dtype=np.float32)
+ 994: 
+ 995:     if y_true.ndim != 2 or y_score.ndim != 2:
+ 996:         raise ValueError(
+ 997:             "y_true and y_score must be 2D arrays."
+ 998:         )
+ 999: 
+1000:     if y_true.shape != y_score.shape:
+1001:         raise ValueError(
+1002:             f"Shape mismatch: y_true={y_true.shape}, "
+1003:             f"y_score={y_score.shape}"
+1004:         )
+1005: 
+1006:     if y_true.shape[0] == 0 or y_true.shape[1] == 0:
+1007:         raise ValueError("Evaluation arrays must not be empty.")
+1008: 
+1009:     if not np.isfinite(y_true).all():
+1010:         raise ValueError("y_true contains NaN or Inf.")
+1011: 
+1012:     if not np.isfinite(y_score).all():
+1013:         raise ValueError("y_score contains NaN or Inf.")
+1014: 
+1015:     if not np.isin(y_true, [0.0, 1.0]).all():
+1016:         raise ValueError("y_true must contain only 0 and 1.")
+1017: 
+1018:     if np.any(y_score < 0.0) or np.any(y_score > 1.0):
+1019:         raise ValueError(
+1020:             "Predicted probabilities must be between 0 and 1."
+1021:         )
+1022: 
+1023:     return y_true, y_score
+1024: 
+1025: def _save_common(folder, per, summary, y_test, p_test, metadata):
+1026:     """Validate and save common experiment evaluation artifacts."""
+1027: 
+1028:     folder = Path(folder)
+1029:     folder.mkdir(parents=True, exist_ok=True)
+1030: 
+1031:     # 1. Validate prediction arrays
+1032:     y_test, p_test = validate_inputs(y_test, p_test)
+1033: 
+1034:     # 2. Validate per-label metrics
+1035:     if not isinstance(per, pd.DataFrame) or per.empty:
+1036:         raise ValueError("Per-label metrics must be a non-empty DataFrame.")
+1037: 
+1038:     if "label" not in per.columns:
+1039:         raise ValueError("Per-label metrics thiếu cột label.")
+1040: 
+1041:     if len(per) != y_test.shape[1]:
+1042:         raise ValueError("Số nhãn trong metrics không khớp số cột predictions.")
+1043: 
+1044:     if per["label"].isna().any() or per["label"].duplicated().any():
+1045:         raise ValueError("Danh sách nhãn trong metrics không hợp lệ.")
+1046: 
+1047:     # 3. Validate metadata
+1048:     if not isinstance(summary, dict):
+1049:         raise ValueError("Summary must be a dictionary.")
+1050: 
+1051:     if not isinstance(metadata, dict):
+1052:         raise ValueError("Metadata must be a dictionary.")
+1053: 
+1054:     # 4. Save summary metrics
+1055:     (folder / "metrics.json").write_text(
+1056:         json.dumps(_json_safe(summary), indent=2, ensure_ascii=False), encoding="utf-8"
+1057:     )
+1058: 
+1059:     # 5. Save per-label metrics
+1060:     per.to_csv(folder / "per_label_metrics.csv", index=False)
+1061: 
+1062:     # 6. Save test predictions
+1063:     np.savez_compressed(
+1064:         folder / "test_predictions.npz",
+1065:         y_true=y_test,
+1066:         probabilities=p_test,
+1067:         labels=np.asarray(per["label"].astype(str).tolist(), dtype=str),
+1068:     )
+1069: 
+1070:     # 7. Save experiment metadata
+1071:     (folder / "experiment_metadata.json").write_text(
+1072:         json.dumps(_json_safe(metadata), indent=2, ensure_ascii=False), encoding="utf-8"
+1073:     )
+1074: 
+1075: 
+1076: 
+1077: def train_cnn(df, root, labels, fs, limit=None, epochs=20, batch=32):
+1078:     """
+1079:     Train 1D CNN for multi-label ECG classification.
+1080: 
+1081:     Data protocol:
+1082:         Train: official PTB-XL folds 1-8
+1083:         Validation: official fold 9
+1084:         Test: official fold 10
+1085: 
+1086:     Normalization statistics are fitted on training data only.
+1087:     Thresholds are selected using validation data only.
+1088:     Test data is used only for final evaluation.
+1089:     """
+1090: 
+1091:     # =========================================================
+1092:     # 1. VALIDATE INPUTS
+1093:     # =========================================================
+1094: 
+1095:     labels = _validate_common(df, root, labels, fs)
+1096: 
+1097:     if isinstance(fs, bool):
+1098:         raise ValueError("fs must be 100 or 500 Hz")
+1099: 
+1100:     fs = int(fs)
+1101: 
+1102:     if fs not in (100, 500):
+1103:         raise ValueError("fs must be 100 or 500 Hz")
+1104: 
+1105:     def validate_positive_integer(value, name):
+1106:         if isinstance(value, (bool, np.bool_)):
+1107:             raise ValueError(f"{name} must be a positive integer")
+1108: 
+1109:         try:
+1110:             converted = int(value)
+1111:         except (TypeError, ValueError, OverflowError):
+1112:             raise ValueError(
+1113:                 f"{name} must be a positive integer"
+1114:             ) from None
+1115: 
+1116:         if converted < 1:
+1117:             raise ValueError(f"{name} must be a positive integer")
+1118: 
+1119:         if isinstance(value, (float, np.floating)):
+1120:             if not np.isfinite(value) or not float(value).is_integer():
+1121:                 raise ValueError(
+1122:                     f"{name} must be a positive integer"
+1123:                 )
+1124: 
+1125:         if isinstance(value, str):
+1126:             if not value.strip() or str(converted) != value.strip():
+1127:                 raise ValueError(
+1128:                     f"{name} must be a positive integer"
+1129:                 )
+1130: 
+1131:         return converted
+1132: 
+1133:     epochs = validate_positive_integer(epochs, "epochs")
+1134:     batch = validate_positive_integer(batch, "batch")
+1135: 
+1136:     # =========================================================
+1137:     # 2. REPRODUCIBILITY
+1138:     # =========================================================
+1139: 
+1140:     set_seed(RANDOM_SEED)
+1141: 
+1142:     # =========================================================
+1143:     # 3. OFFICIAL PATIENT-LEVEL DATA SPLIT
+1144:     # =========================================================
+1145: 
+1146:     train, val, test, train_full = _split_data(
+1147:         df,
+1148:         labels,
+1149:         limit
+1150:     )
+1151: 
+1152:     if train.empty or val.empty or test.empty:
+1153:         raise ValueError(
+1154:             "Train, validation and test sets must not be empty"
+1155:         )
+1156: 
+1157:     y_train = _target_matrix(train, labels)
+1158:     y_val = _target_matrix(val, labels)
+1159:     y_test = _target_matrix(test, labels)
+1160: 
+1161:     # =========================================================
+1162:     # 4. NORMALIZATION: TRAIN DATA ONLY
+1163:     # =========================================================
+1164: 
+1165:     st = stats(
+1166:         train,
+1167:         root,
+1168:         fs,
+1169:         FILTER_CONFIG
+1170:     )
+1171: 
+1172:     # =========================================================
+1173:     # 5. CREATE DATASETS AND DATALOADERS
+1174:     # =========================================================
+1175: 
+1176:     train_dataset = DS(
+1177:         train,
+1178:         root,
+1179:         labels,
+1180:         fs,
+1181:         st,
+1182:         FILTER_CONFIG
+1183:     )
+1184: 
+1185:     val_dataset = DS(
+1186:         val,
+1187:         root,
+1188:         labels,
+1189:         fs,
+1190:         st,
+1191:         FILTER_CONFIG
+1192:     )
+1193: 
+1194:     test_dataset = DS(
+1195:         test,
+1196:         root,
+1197:         labels,
+1198:         fs,
+1199:         st,
+1200:         FILTER_CONFIG
+1201:     )
+1202: 
+1203:     train_loader = DataLoader(
+1204:         train_dataset,
+1205:         batch_size=batch,
+1206:         shuffle=True,
+1207:         num_workers=0
+1208:     )
+1209: 
+1210:     val_loader = DataLoader(
+1211:         val_dataset,
+1212:         batch_size=batch,
+1213:         shuffle=False,
+1214:         num_workers=0
+1215:     )
+1216: 
+1217:     test_loader = DataLoader(
+1218:         test_dataset,
+1219:         batch_size=batch,
+1220:         shuffle=False,
+1221:         num_workers=0
+1222:     )
+1223: 
+1224:     # =========================================================
+1225:     # 6. INITIALIZE CNN MODEL
+1226:     # =========================================================
+1227: 
+1228:     device = torch.device(
+1229:         "cuda" if torch.cuda.is_available() else "cpu"
+1230:     )
+1231: 
+1232:     model = Net(n_labels=len(labels)).to(device)
+1233: 
+1234:     pos_weight = _make_pos_weight(
+1235:         y_train,
+1236:         labels
+1237:     ).to(device)
+1238: 
+1239:     loss_fn = nn.BCEWithLogitsLoss(
+1240:         pos_weight=pos_weight
+1241:     )
+1242: 
+1243:     optimizer = torch.optim.Adam(
+1244:         model.parameters(),
+1245:         lr=1e-3
+1246:     )
+1247: 
+1248:     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+1249:         optimizer,
+1250:         mode="min",
+1251:         factor=0.5,
+1252:         patience=2,
+1253:         min_lr=1e-6
+1254:     )
+1255: 
+1256:     # =========================================================
+1257:     # 7. TRAINING CONFIGURATION
+1258:     # =========================================================
+1259: 
+1260:     best_val_loss = float("inf")
+1261:     best_state = None
+1262:     best_epoch = 0
+1263: 
+1264:     wait = 0
+1265:     early_stopping_patience = 5
+1266: 
+1267:     history = []
+1268: 
+1269:     # =========================================================
+1270:     # 8. TRAINING LOOP
+1271:     # =========================================================
+1272: 
+1273:     for epoch in range(epochs):
+1274: 
+1275:         # -----------------------------------------------------
+1276:         # 8.1 TRAINING
+1277:         # -----------------------------------------------------
+1278: 
+1279:         model.train()
+1280: 
+1281:         train_loss_sum = 0.0
+1282:         train_sample_count = 0
+1283: 
+1284:         for x, y in train_loader:
+1285: 
+1286:             x = x.to(device)
+1287:             y = y.to(device)
+1288: 
+1289:             optimizer.zero_grad(set_to_none=True)
+1290: 
+1291:             logits = model(x)
+1292: 
+1293:             loss = loss_fn(logits, y)
+1294: 
+1295:             if not torch.isfinite(loss):
+1296:                 raise RuntimeError(
+1297:                     f"Non-finite training loss at epoch {epoch + 1}"
+1298:                 )
+1299: 
+1300:             loss.backward()
+1301: 
+1302:             nn.utils.clip_grad_norm_(
+1303:                 model.parameters(),
+1304:                 max_norm=1.0
+1305:             )
+1306: 
+1307:             optimizer.step()
+1308: 
+1309:             current_batch_size = x.size(0)
+1310: 
+1311:             train_loss_sum += (
+1312:                 loss.item() * current_batch_size
+1313:             )
+1314: 
+1315:             train_sample_count += current_batch_size
+1316: 
+1317:         if train_sample_count == 0:
+1318:             raise RuntimeError("Training loader is empty")
+1319: 
+1320:         train_loss = (
+1321:             train_loss_sum / train_sample_count
+1322:         )
+1323: 
+1324:         # -----------------------------------------------------
+1325:         # 8.2 VALIDATION
+1326:         # -----------------------------------------------------
+1327: 
+1328:         model.eval()
+1329: 
+1330:         val_loss_sum = 0.0
+1331:         val_sample_count = 0
+1332: 
+1333:         with torch.no_grad():
+1334: 
+1335:             for x, y in val_loader:
+1336: 
+1337:                 x = x.to(device)
+1338:                 y = y.to(device)
+1339: 
+1340:                 logits = model(x)
+1341: 
+1342:                 loss = loss_fn(logits, y)
+1343: 
+1344:                 if not torch.isfinite(loss):
+1345:                     raise RuntimeError(
+1346:                         f"Non-finite validation loss at epoch {epoch + 1}"
+1347:                     )
+1348: 
+1349:                 current_batch_size = x.size(0)
+1350: 
+1351:                 val_loss_sum += (
+1352:                     loss.item() * current_batch_size
+1353:                 )
+1354: 
+1355:                 val_sample_count += current_batch_size
+1356: 
+1357:         if val_sample_count == 0:
+1358:             raise RuntimeError("Validation loader is empty")
+1359: 
+1360:         val_loss = (
+1361:             val_loss_sum / val_sample_count
+1362:         )
+1363: 
+1364:         if not np.isfinite(train_loss) or not np.isfinite(val_loss):
+1365:             raise RuntimeError(
+1366:                 "Training or validation loss became non-finite"
+1367:             )
+1368: 
+1369:         # -----------------------------------------------------
+1370:         # 8.3 LEARNING RATE SCHEDULER
+1371:         # -----------------------------------------------------
+1372: 
+1373:         scheduler.step(val_loss)
+1374: 
+1375:         current_lr = float(
+1376:             optimizer.param_groups[0]["lr"]
+1377:         )
+1378: 
+1379:         # -----------------------------------------------------
+1380:         # 8.4 SAVE TRAINING HISTORY
+1381:         # -----------------------------------------------------
+1382: 
+1383:         history.append(
+1384:             {
+1385:                 "epoch": epoch + 1,
+1386:                 "train_loss": float(train_loss),
+1387:                 "val_loss": float(val_loss),
+1388:                 "learning_rate": current_lr
+1389:             }
+1390:         )
+1391: 
+1392:         print(
+1393:             f"Epoch [{epoch + 1}/{epochs}] "
+1394:             f"Train Loss: {train_loss:.6f} "
+1395:             f"Val Loss: {val_loss:.6f} "
+1396:             f"LR: {current_lr:.8f}"
+1397:         )
+1398: 
+1399:         # -----------------------------------------------------
+1400:         # 8.5 EARLY STOPPING AND BEST CHECKPOINT
+1401:         # -----------------------------------------------------
+1402: 
+1403:         if val_loss < best_val_loss:
+1404: 
+1405:             best_val_loss = val_loss
+1406:             best_epoch = epoch + 1
+1407: 
+1408:             best_state = {
+1409:                 key: value.detach().cpu().clone()
+1410:                 for key, value in model.state_dict().items()
+1411:             }
+1412: 
+1413:             wait = 0
+1414: 
+1415:         else:
+1416: 
+1417:             wait += 1
+1418: 
+1419:             if wait >= early_stopping_patience:
+1420: 
+1421:                 print(
+1422:                     f"Early stopping at epoch {epoch + 1}"
+1423:                 )
+1424: 
+1425:                 break
+1426: 
+1427:     # =========================================================
+1428:     # 9. RESTORE BEST MODEL
+1429:     # =========================================================
+1430: 
+1431:     if best_state is None:
+1432:         raise RuntimeError(
+1433:             "CNN training did not produce a valid checkpoint"
+1434:         )
+1435: 
+1436:     model.load_state_dict(best_state)
+1437:     model.eval()
+1438: 
+1439:     print(
+1440:         f"Best epoch: {best_epoch}, "
+1441:         f"Best validation loss: {best_val_loss:.6f}"
+1442:     )
+1443: 
+1444:     # =========================================================
+1445:     # 10. VALIDATION PREDICTION
+1446:     # =========================================================
+1447: 
+1448:     y_val_true, p_val = predict_net(
+1449:         model,
+1450:         val_loader,
+1451:         device
+1452:     )
+1453: 
+1454:     # =========================================================
+1455:     # 11. SELECT THRESHOLDS USING VALIDATION ONLY
+1456:     # =========================================================
+1457: 
+1458:     thresholds = thresholds_from_val(
+1459:         y_val_true,
+1460:         p_val,
+1461:         labels
+1462:     )
+1463: 
+1464:     thresholds = np.asarray(
+1465:         thresholds,
+1466:         dtype=np.float32
+1467:     )
+1468: 
+1469:     if thresholds.shape != (len(labels),):
+1470:         raise ValueError(
+1471:             "Threshold count does not match the number of labels"
+1472:         )
+1473: 
+1474:     if not np.isfinite(thresholds).all():
+1475:         raise ValueError("Thresholds contain non-finite values")
+1476: 
+1477:     if np.any((thresholds < 0) | (thresholds > 1)):
+1478:         raise ValueError("Thresholds must be between 0 and 1")
+1479: 
+1480:     # =========================================================
+1481:     # 12. FINAL TEST PREDICTION
+1482:     # =========================================================
+1483: 
+1484:     y_test_true, p_test = predict_net(
+1485:         model,
+1486:         test_loader,
+1487:         device
+1488:     )
+1489: 
+1490:     # =========================================================
+1491:     # 13. FINAL TEST EVALUATION
+1492:     # =========================================================
+1493: 
+1494:     per, summary = evaluate(
+1495:         y_test_true,
+1496:         p_test,
+1497:         thresholds,
+1498:         labels
+1499:     )
+1500: 
+1501:     # =========================================================
+1502:     # 14. CREATE EXPERIMENT FOLDER
+1503:     # =========================================================
+1504: 
+1505:     folder = _new_experiment_folder("cnn1d")
+1506: 
+1507:     # =========================================================
+1508:     # 15. SAVE MODEL CHECKPOINT
+1509:     # =========================================================
+1510: 
+1511:     model.cpu()
+1512: 
+1513:     torch.save(
+1514:         {
+1515:             "state_dict": model.state_dict(),
+1516:             "labels": labels,
+1517:             "fs": fs,
+1518:             "mean": st[0],
+1519:             "std": st[1],
+1520:             "thresholds": thresholds,
+1521:             "random_seed": RANDOM_SEED,
+1522:             "best_epoch": best_epoch,
+1523:             "best_val_loss": float(best_val_loss),
+1524:             "filter_config": FILTER_CONFIG,
+1525:             "model_type": "cnn1d"
+1526:         },
+1527:         folder / "model.pt"
+1528:     )
+1529: 
+1530:     # =========================================================
+1531:     # 16. SAVE TRAINING HISTORY
+1532:     # =========================================================
+1533: 
+1534:     (folder / "training_history.json").write_text(
+1535:         json.dumps(
+1536:             _json_safe(history),
+1537:             indent=2
+1538:         ),
+1539:         encoding="utf-8"
+1540:     )
+1541: 
+1542:     # =========================================================
+1543:     # 17. SAVE EXPERIMENT METADATA
+1544:     # =========================================================
+1545: 
+1546:     metadata = {
+1547:         "model_type": "cnn1d",
+1548:         "labels": labels,
+1549:         "sampling_rate_hz": fs,
+1550:         "random_seed": RANDOM_SEED,
+1551: 
+1552:         "filter_config": FILTER_CONFIG,
+1553: 
+1554:         "normalization": (
+1555:             "Per-lead mean/std fitted on filtered training records only"
+1556:         ),
+1557: 
+1558:         "loss_function": "BCEWithLogitsLoss",
+1559:         "optimizer": "Adam",
+1560:         "initial_learning_rate": 1e-3,
+1561: 
+1562:         "scheduler": {
+1563:             "type": "ReduceLROnPlateau",
+1564:             "mode": "min",
+1565:             "factor": 0.5,
+1566:             "patience": 2,
+1567:             "min_lr": 1e-6
+1568:         },
+1569: 
+1570:         "early_stopping": {
+1571:             "monitor": "validation_loss",
+1572:             "patience": early_stopping_patience
+1573:         },
+1574: 
+1575:         "gradient_clipping_max_norm": 1.0,
+1576: 
+1577:         "batch_size": batch,
+1578:         "requested_epochs": epochs,
+1579:         "completed_epochs": len(history),
+1580: 
+1581:         "pos_weight": {
+1582:             label: float(pos_weight.detach().cpu().numpy()[j])
+1583:             for j, label in enumerate(labels)
+1584:         },
+1585: 
+1586:         "pos_weight_cap": [
+1587:             POS_WEIGHT_MIN,
+1588:             POS_WEIGHT_MAX
+1589:         ],
+1590: 
+1591:         "threshold_selection": "validation_set_only",
+1592: 
+1593:         "thresholds": {
+1594:             label: float(thresholds[j])
+1595:             for j, label in enumerate(labels)
+1596:         },
+1597: 
+1598:         "best_epoch": best_epoch,
+1599:         "best_validation_loss": float(best_val_loss),
+1600: 
+1601:         "label_counts_train": _label_counts(
+1602:             y_train,
+1603:             labels
+1604:         ),
+1605: 
+1606:         "label_counts_validation": _label_counts(
+1607:             y_val,
+1608:             labels
+1609:         ),
+1610: 
+1611:         "label_counts_test": _label_counts(
+1612:             y_test,
+1613:             labels
+1614:         ),
+1615: 
+1616:         **_split_summary(
+1617:             train,
+1618:             val,
+1619:             test,
+1620:             train_full
+1621:         )
+1622:     }
+1623: 
+1624:     # =========================================================
+1625:     # 18. SAVE METRICS AND METADATA
+1626:     # =========================================================
+1627: 
+1628:     _save_common(
+1629:         folder,
+1630:         per,
+1631:         summary,
+1632:         y_test_true,
+1633:         p_test,
+1634:         metadata
+1635:     )
+1636: 
+1637:     print("\nCNN TRAINING COMPLETED")
+1638:     print("Experiment folder:", folder)
+1639:     print("Model type: CNN 1D")
+1640:     print("Number of labels:", len(labels))
+1641:     print("Sampling rate:", fs, "Hz")
+1642:     print("Best epoch:", best_epoch)
+1643: 
+1644:     return folder
+1645: 
+1646: 
+1647: 
+1648: 
+1649: 
+1650: 

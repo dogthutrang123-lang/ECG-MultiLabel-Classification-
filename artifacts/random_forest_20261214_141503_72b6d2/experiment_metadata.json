@@ -1,0 +1,335 @@
+{
+  "model_type": "random_forest",
+  "task_mode": "rhythm",
+  "requested_train_limit": 100,
+  "labels": [
+    "SR",
+    "AFIB",
+    "STACH",
+    "SARRH",
+    "SBRAD",
+    "PACE",
+    "SVARR",
+    "BIGU",
+    "AFLT",
+    "SVTAC",
+    "PSVT",
+    "TRIGU"
+  ],
+  "sampling_rate_hz": 100,
+  "random_seed": 42,
+  "filter_config": {
+    "enabled": true,
+    "low_hz": 0.5,
+    "high_hz": 45.0,
+    "notch_hz_by_fs": {
+      "100": null,
+      "500": 50.0
+    },
+    "zero_phase": true
+  },
+  "feature_version": "ecg_12lead_9features_plus_rhythm_v3",
+  "feature_names": [
+    "I_mean",
+    "I_std",
+    "I_minimum",
+    "I_maximum",
+    "I_rms",
+    "I_iqr",
+    "I_power_0_5_5hz",
+    "I_power_5_15hz",
+    "I_power_15_40hz",
+    "II_mean",
+    "II_std",
+    "II_minimum",
+    "II_maximum",
+    "II_rms",
+    "II_iqr",
+    "II_power_0_5_5hz",
+    "II_power_5_15hz",
+    "II_power_15_40hz",
+    "III_mean",
+    "III_std",
+    "III_minimum",
+    "III_maximum",
+    "III_rms",
+    "III_iqr",
+    "III_power_0_5_5hz",
+    "III_power_5_15hz",
+    "III_power_15_40hz",
+    "aVR_mean",
+    "aVR_std",
+    "aVR_minimum",
+    "aVR_maximum",
+    "aVR_rms",
+    "aVR_iqr",
+    "aVR_power_0_5_5hz",
+    "aVR_power_5_15hz",
+    "aVR_power_15_40hz",
+    "aVL_mean",
+    "aVL_std",
+    "aVL_minimum",
+    "aVL_maximum",
+    "aVL_rms",
+    "aVL_iqr",
+    "aVL_power_0_5_5hz",
+    "aVL_power_5_15hz",
+    "aVL_power_15_40hz",
+    "aVF_mean",
+    "aVF_std",
+    "aVF_minimum",
+    "aVF_maximum",
+    "aVF_rms",
+    "aVF_iqr",
+    "aVF_power_0_5_5hz",
+    "aVF_power_5_15hz",
+    "aVF_power_15_40hz",
+    "V1_mean",
+    "V1_std",
+    "V1_minimum",
+    "V1_maximum",
+    "V1_rms",
+    "V1_iqr",
+    "V1_power_0_5_5hz",
+    "V1_power_5_15hz",
+    "V1_power_15_40hz",
+    "V2_mean",
+    "V2_std",
+    "V2_minimum",
+    "V2_maximum",
+    "V2_rms",
+    "V2_iqr",
+    "V2_power_0_5_5hz",
+    "V2_power_5_15hz",
+    "V2_power_15_40hz",
+    "V3_mean",
+    "V3_std",
+    "V3_minimum",
+    "V3_maximum",
+    "V3_rms",
+    "V3_iqr",
+    "V3_power_0_5_5hz",
+    "V3_power_5_15hz",
+    "V3_power_15_40hz",
+    "V4_mean",
+    "V4_std",
+    "V4_minimum",
+    "V4_maximum",
+    "V4_rms",
+    "V4_iqr",
+    "V4_power_0_5_5hz",
+    "V4_power_5_15hz",
+    "V4_power_15_40hz",
+    "V5_mean",
+    "V5_std",
+    "V5_minimum",
+    "V5_maximum",
+    "V5_rms",
+    "V5_iqr",
+    "V5_power_0_5_5hz",
+    "V5_power_5_15hz",
+    "V5_power_15_40hz",
+    "V6_mean",
+    "V6_std",
+    "V6_minimum",
+    "V6_maximum",
+    "V6_rms",
+    "V6_iqr",
+    "V6_power_0_5_5hz",
+    "V6_power_5_15hz",
+    "V6_power_15_40hz",
+    "r_peak_count_lead_II",
+    "rr_mean_lead_II",
+    "rr_std_lead_II"
+  ],
+  "n_features": 111,
+  "model_kind_by_label": {
+    "SR": "random_forest",
+    "AFIB": "random_forest",
+    "STACH": "random_forest",
+    "SARRH": "random_forest",
+    "SBRAD": "random_forest",
+    "PACE": "random_forest",
+    "SVARR": "random_forest",
+    "BIGU": "random_forest",
+    "AFLT": "random_forest",
+    "SVTAC": "random_forest",
+    "PSVT": "random_forest",
+    "TRIGU": "random_forest"
+  },
+  "thresholds": {
+    "SR": 0.30000001192092896,
+    "AFIB": 0.10000000149011612,
+    "STACH": 0.15000000596046448,
+    "SARRH": 0.10000000149011612,
+    "SBRAD": 0.20000000298023224,
+    "PACE": 0.15000000596046448,
+    "SVARR": 0.10000000149011612,
+    "BIGU": 0.10000000149011612,
+    "AFLT": 0.30000001192092896,
+    "SVTAC": 0.5,
+    "PSVT": 0.5,
+    "TRIGU": 0.5
+  },
+  "threshold_selection": "Per-label F1 optimization on Validation set only",
+  "test_evaluation": "Final evaluation after validation threshold selection",
+  "feature_importance_method": "Mean feature importance across genuine Random Forest estimators",
+  "label_counts_train": {
+    "SR": {
+      "positive": 80,
+      "negative": 20
+    },
+    "AFIB": {
+      "positive": 4,
+      "negative": 96
+    },
+    "STACH": {
+      "positive": 5,
+      "negative": 95
+    },
+    "SARRH": {
+      "positive": 3,
+      "negative": 97
+    },
+    "SBRAD": {
+      "positive": 6,
+      "negative": 94
+    },
+    "PACE": {
+      "positive": 1,
+      "negative": 99
+    },
+    "SVARR": {
+      "positive": 1,
+      "negative": 99
+    },
+    "BIGU": {
+      "positive": 1,
+      "negative": 99
+    },
+    "AFLT": {
+      "positive": 2,
+      "negative": 98
+    },
+    "SVTAC": {
+      "positive": 1,
+      "negative": 99
+    },
+    "PSVT": {
+      "positive": 1,
+      "negative": 99
+    },
+    "TRIGU": {
+      "positive": 1,
+      "negative": 99
+    }
+  },
+  "label_counts_validation": {
+    "SR": {
+      "positive": 1670,
+      "negative": 430
+    },
+    "AFIB": {
+      "positive": 151,
+      "negative": 1949
+    },
+    "STACH": {
+      "positive": 83,
+      "negative": 2017
+    },
+    "SARRH": {
+      "positive": 77,
+      "negative": 2023
+    },
+    "SBRAD": {
+      "positive": 64,
+      "negative": 2036
+    },
+    "PACE": {
+      "positive": 29,
+      "negative": 2071
+    },
+    "SVARR": {
+      "positive": 15,
+      "negative": 2085
+    },
+    "BIGU": {
+      "positive": 8,
+      "negative": 2092
+    },
+    "AFLT": {
+      "positive": 7,
+      "negative": 2093
+    },
+    "SVTAC": {
+      "positive": 3,
+      "negative": 2097
+    },
+    "PSVT": {
+      "positive": 3,
+      "negative": 2097
+    },
+    "TRIGU": {
+      "positive": 2,
+      "negative": 2098
+    }
+  },
+  "label_counts_test": {
+    "SR": {
+      "positive": 1674,
+      "negative": 424
+    },
+    "AFIB": {
+      "positive": 152,
+      "negative": 1946
+    },
+    "STACH": {
+      "positive": 82,
+      "negative": 2016
+    },
+    "SARRH": {
+      "positive": 77,
+      "negative": 2021
+    },
+    "SBRAD": {
+      "positive": 64,
+      "negative": 2034
+    },
+    "PACE": {
+      "positive": 28,
+      "negative": 2070
+    },
+    "SVARR": {
+      "positive": 14,
+      "negative": 2084
+    },
+    "BIGU": {
+      "positive": 8,
+      "negative": 2090
+    },
+    "AFLT": {
+      "positive": 7,
+      "negative": 2091
+    },
+    "SVTAC": {
+      "positive": 3,
+      "negative": 2095
+    },
+    "PSVT": {
+      "positive": 2,
+      "negative": 2096
+    },
+    "TRIGU": {
+      "positive": 2,
+      "negative": 2096
+    }
+  },
+  "split_policy": "PTB-XL strat_fold: 1-8 train, 9 validation, 10 test; patient-level",
+  "train_records_used": 100,
+  "train_records_available": 16832,
+  "validation_records": 2100,
+  "test_records": 2098,
+  "train_patients_used": 100,
+  "validation_patients": 1872,
+  "test_patients": 1823
+}

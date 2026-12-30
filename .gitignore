@@ -1,0 +1,66 @@
+# Python environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo/
+
+# IDE
+.vscode/
+.idea/
+
+# ECG original data and generated datasets
+data/
+datasets/
+PTB-XL/
+records100/
+records500/
+ecg_cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Backup and old source files
+*.bak
+*.backup
+*backup*
+*old*
+*truoc_nang_cap*
+*truoc nang cap*
+*before*
+*_source.txt
+app_recovery.txt
+
+# Generated model files outside selected experiment artifacts
+*.pt
+*.pth
+*.pkl
+*.joblib
+*.npz
+
+# Allow selected research artifacts and reports
+!artifacts/
+!artifacts/**
+!reports/
+!reports/**
+
+# Temporary inspection scripts
+debug_*.py
+inspect_*.py
+check_indentation.py
+# Nested repository - keep separate
+/ECG-MultiLabel-Classification-/
+# Local README backup
+/README_legacy.md

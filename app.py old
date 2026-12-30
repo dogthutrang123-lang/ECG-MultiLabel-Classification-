@@ -1,0 +1,160 @@
+        )
+    else:
+        st.warning(
+            "Chế độ Rhythm sử dụng 12 mã rhythm của PTB-XL. "
+            "Phân bố nhãn rất mất cân bằng; các nhãn hiếm cần được đánh giá "
+            "thận trọng và không nên chỉ dựa vào Accuracy."
+        )
+
+    counts = {
+        label: sum(label in record_labels for record_labels in df["_labels"])
+        for label in active_labels
+    }
+    count_df = pd.DataFrame({
+        "Label": list(counts.keys()),
+        "Positive ECG": list(counts.values()),
+    })
+    st.markdown("#### Label distribution")
+    st.dataframe(count_df, use_container_width=True)
+    fig = go.Figure(go.Bar(x=count_df["Label"], y=count_df["Positive ECG"]))
+    fig.update_layout(yaxis_title="Positive ECG records", height=350)
+    st.plotly_chart(fig, use_container_width=True)
+
+
+# ============================================================
+# 7. DATASET ANALYSIS
+# ============================================================
+
+elif page == "Dataset analysis":
+    st.subheader("Dataset Analysis")
+    db, scp, df, active_labels = data()
+
+    descriptions = get_label_descriptions(scp, active_labels)
+    label_table = pd.DataFrame({
+        "Label": active_labels,
+        "Description": descriptions,
+    })
+
+    st.markdown(f"#### Target {task_mode_label.lower()} labels")
+    st.dataframe(label_table, use_container_width=True)
+
+    chosen = st.multiselect(
+        "Select labels for analysis",
+        active_labels,
+        default=active_labels,
+    )
+
+    if chosen:
+        y = np.asarray([
+            [int(label in record_labels) for label in chosen]
+            for record_labels in df["_labels"]
+        ], dtype=np.int32)
+
+        positive = y.sum(axis=0)
+        negative = len(y) - positive
+        prevalence = positive / max(len(y), 1)
+
+        summary = pd.DataFrame({
+            "label": chosen,
+            "positive": positive,
+            "negative": negative,
+            "prevalence": prevalence,
+        })
+        summary["imbalance_ratio"] = (
+            summary["negative"] / summary["positive"].clip(lower=1)
+        )
+
+        st.markdown("#### Label distribution")
+        st.dataframe(summary, use_container_width=True)
+
+        fig = go.Figure(go.Bar(x=summary["label"], y=summary["positive"]))
+        fig.update_layout(
+            title="Positive records by label",
+            yaxis_title="Number of records",
+            height=350,
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+        co = pd.DataFrame(y.T @ y, index=chosen, columns=chosen)
+        st.markdown("#### Label co-occurrence")
+        st.dataframe(co, use_container_width=True)
+        fig = go.Figure(go.Heatmap(
+            z=co.values, x=chosen, y=chosen, colorscale="Blues"
+        ))
+        fig.update_layout(height=500)
+        st.plotly_chart(fig, use_container_width=True)
+
+        cardinality = y.sum(axis=1)
+        st.markdown("#### Label cardinality")
+        card_df = pd.Series(cardinality).value_counts().sort_index()
+        card_df.index.name = "Number of labels per ECG"
+        st.bar_chart(card_df)
+
+    st.markdown("#### Patient-level data split")
+    sp = split_table(df)
+
+    split_summary = pd.DataFrame({
+        "Split": ["Train", "Validation", "Test"],
+        "Records": [len(sp[key]) for key in ["train", "val", "test"]],
+        "Patients": [
+            sp[key]["patient_id"].nunique()
+            for key in ["train", "val", "test"]
+        ],
+    })
+    st.dataframe(split_summary, use_container_width=True)
+    st.success("Đã kiểm tra không trùng patient_id giữa ba tập.")
+
+    with st.expander("Label counts by split"):
+        rows = []
+        for split_name, split_df in sp.items():
+            for label in active_labels:
+                count = sum(label in values for values in split_df["_labels"])
+                rows.append({
+                    "split": split_name,
+                    "label": label,
+                    "positive_records": count,
+                })
+        st.dataframe(pd.DataFrame(rows), use_container_width=True)
+
+
+# ============================================================
+# 8. ECG SIGNAL VIEWER
+# ============================================================
+
+elif page == "ECG signal viewer":
+    st.subheader("12-lead ECG Viewer")
+    db, scp, df, _ = data()
+
+    fs = st.selectbox("Sampling rate", [100, 500])
+    idx = st.number_input(
+        "Record row",
+        min_value=0,
+        max_value=max(0, len(df) - 1),
+        value=0,
+        step=1,
+    )
+
+    if st.button("Load ECG"):
+        try:
+            signal, rate = read_ecg(df.iloc[int(idx)], root, fs)
+            st.session_state["ecg_signal"] = signal
+            st.session_state["ecg_fs"] = rate
+            st.session_state["ecg_record"] = int(df.iloc[int(idx)].ecg_id)
+            st.success("ECG loaded successfully.")
+        except Exception as exc:
+            st.error(str(exc))
+
+    if "ecg_signal" in st.session_state:
+        signal = st.session_state["ecg_signal"]
+        rate = st.session_state["ecg_fs"]
+        lead_names = [
+            "I", "II", "III", "aVR", "aVL", "aVF",
+            "V1", "V2", "V3", "V4", "V5", "V6",
+        ]
+        time_axis = np.arange(len(signal)) / rate
+
+        fig = go.Figure()
+        for col, lead in enumerate(lead_names):
+            fig.add_trace(go.Scatter(
+                x=time_axis,
+                y=signal[:, col] + col * 2,
