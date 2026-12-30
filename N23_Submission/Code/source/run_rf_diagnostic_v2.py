@@ -7,7 +7,7 @@ from src.data import (
 )
 from src.models import train_rf
 
-root = Path("data")
+root = Path(r"C:\Users\homework\Downloads\ptb-xl-1.0.3\ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.3")
 
 print("Loading PTB-XL metadata...")
 db, scp = load_metadata(root)

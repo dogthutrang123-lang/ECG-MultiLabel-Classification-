@@ -8,7 +8,7 @@ from src.data import (
 from src.models import train_rf
 
 # 1. Dataset directory
-root = Path("data")
+root = Path(r"C:\Users\homework\Downloads\ptb-xl-1.0.3\ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.3")
 
 # 2. Load PTB-XL metadata
 print("Loading PTB-XL metadata...")
